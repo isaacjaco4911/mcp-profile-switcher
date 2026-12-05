@@ -11,7 +11,7 @@ try:
 except ImportError:
     tomllib = None
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 _P = r"[a-z0-9_-]*(?:key|token|secret|pass|pwd|auth|cred)[a-z0-9_-]*"
 _SK = re.compile(r"(key|token|secret|pass|pwd|auth|bearer|cookie|cred)", re.I)
 _SV = re.compile(r"^(sk-|pk_|ghp_|gho_|xox[bap]-|AIza|eyJ|AKIA|glpat-|Bearer\s+\S+)")
@@ -41,73 +41,78 @@ def _targets(home: Path, cwd: Path, hs: bool = False):
 
 
 def _read_json(p: Path):
-    if not p.is_file():
-        return None, None
+    if not p.is_file(): return None, None
     raw = p.read_text(encoding="utf-8-sig").strip()
-    if not raw:
-        return {}, None
-    try:
-        d = json.loads(raw)
-    except json.JSONDecodeError as e:
-        return None, f"Invalid JSON at line {e.lineno}, col {e.colno}: {e.msg}"
+    if not raw: return {}, None
+    try: d = json.loads(raw)
+    except json.JSONDecodeError as e: return None, f"Invalid JSON at line {e.lineno}, col {e.colno}: {e.msg}"
     return (d, None) if isinstance(d, dict) else (None, "Config root must be a JSON object.")
 
 
 def _strip_comment(line: str) -> str:
-    q = ""
+    q, esc = "", False
     for i, c in enumerate(line):
-        if c in "\"'" and (i == 0 or line[i - 1] != "\\"):
-            q = "" if q == c else (q or c)
-        elif c == "#" and not q:
-            return line[:i].strip()
+        if q:
+            if esc: esc = False
+            elif q == '"' and c == "\\": esc = True
+            elif c == q: q = ""
+        elif c in "\"'": q = c
+        elif c == "#": return line[:i].strip()
     return line.strip()
+
+
+def _arr_done(s: str) -> bool:
+    q, esc, d = "", False, 0
+    for c in s:
+        if q:
+            if esc: esc = False
+            elif q == '"' and c == "\\": esc = True
+            elif c == q: q = ""
+        elif c in "\"'": q = c
+        elif c in "[]":
+            d += 1 if c == "[" else -1
+            if d == 0: return True
+    return False
+
+
+def _toml_val(v: str):
+    if v.startswith("["):
+        return [json.loads(t) if t[0] == '"' else t[1:-1] for t in re.findall(r'"(?:\\.|[^"\\])*"|\'[^\']*\'', v)]
+    if v.startswith("'"): return v[1:-1] if v.endswith("'") else v
+    try: return json.loads(v) if v.startswith('"') else v
+    except Exception: return v.strip("\"'")
 
 
 def _parse_toml(p: Path):
     raw = p.read_text(encoding="utf-8-sig")
     if tomllib is not None:
-        try:
-            doc = tomllib.loads(raw)
-        except Exception as e:
-            return {}, f"Invalid TOML: {e}"
+        try: doc = tomllib.loads(raw)
+        except Exception as e: return {}, f"Invalid TOML: {e}"
         ms = doc.get("mcp_servers", {})
         return ({k: v for k, v in ms.items() if isinstance(v, dict)}, None) if isinstance(ms, dict) else ({}, "Expected table under 'mcp_servers'.")
     srvs, cur, env, buf = {}, None, False, None
     for rl in raw.splitlines():
         s = _strip_comment(rl)
-        if not s:
-            continue
+        if not s: continue
         if buf is not None:
             buf += " " + s
-            if "]" in s:
-                try:
-                    srvs[cur]["args"] = json.loads(re.sub(r",\s*\]", "]", buf))
-                except Exception:
-                    pass
-                buf = None
+            if _arr_done(buf): srvs[cur]["args"], buf = _toml_val(buf), None
             continue
         m = re.match(r"^\[mcp_servers\.([A-Za-z0-9_\-]+|\"[^\"]+\"|'[^']+')(\.env)?\]$", s)
         if m:
             cur, env = m.group(1).strip("\"'"), bool(m.group(2))
             srvs.setdefault(cur, {})
-            if env:
-                srvs[cur].setdefault("env", {})
-        elif s.startswith("["):
-            cur, env = None, False
+            if env: srvs[cur].setdefault("env", {})
+        elif s.startswith("["): cur, env = None, False
         elif cur and "=" in s:
             k, v = (x.strip() for x in s.split("=", 1))
             k = k.strip("\"'")
-            if k == "args" and v.startswith("[") and "]" not in v:
+            if k == "args" and v.startswith("[") and not _arr_done(v):
                 buf = v
                 continue
-            try:
-                pv = json.loads(re.sub(r",\s*\]", "]", v)) if v[:1] in '"[' else v.strip("'")
-            except Exception:
-                pv = v.strip("\"'")
-            if env:
-                srvs[cur]["env"][k] = str(pv)
-            elif k in ("command", "url", "args"):
-                srvs[cur][k] = pv
+            pv = _toml_val(v)
+            if env: srvs[cur]["env"][k] = str(pv)
+            elif k in ("command", "url", "args"): srvs[cur][k] = pv
     return srvs, None
 
 
@@ -117,11 +122,9 @@ def _transport(c) -> str:
 
 def _redact_s(s: str) -> str:
     st = s.strip()
-    if _SV.match(st):
-        return "<REDACTED>"
+    if _SV.match(st): return "<REDACTED>"
     m = _AEQ.match(st)
-    if m:
-        return f"{m.group(1)}<REDACTED>"
+    if m: return f"{m.group(1)}<REDACTED>"
     if "?" in s and re.match(r"^https?://", st, re.I):
         base, qs = s.split("?", 1)
         qs, frag = (qs.split("#", 1)[0], "#" + qs.split("#", 1)[1]) if "#" in qs else (qs, "")
@@ -139,8 +142,7 @@ def _redact_walk(obj, hits=None, pfx=""):
                 kv = bool(_SK.search(str(k)) or _SV.match(v.strip()))
                 rv = "<REDACTED>" if kv else _redact_s(v)
                 if kv or rv != v:
-                    if hits is not None:
-                        hits.append(p)
+                    if hits is not None: hits.append(p)
                     out[k] = rv
                     continue
             out[k] = _redact_walk(v, hits, p)
@@ -152,14 +154,12 @@ def _redact_walk(obj, hits=None, pfx=""):
             if isinstance(x, str):
                 st = x.strip()
                 if nxt and st and not st.startswith(("${", "<")):
-                    if hits is not None:
-                        hits.append(p)
+                    if hits is not None: hits.append(p)
                     out_l.append("<REDACTED>")
                     nxt = False
                 else:
                     r = _redact_s(x)
-                    if r != x and hits is not None:
-                        hits.append(p)
+                    if r != x and hits is not None: hits.append(p)
                     out_l.append(r)
                     nxt = bool(_AFL.match(st))
             else:
@@ -174,14 +174,12 @@ def _bkp_key(agent, cwd: Path):
 
 
 def _backup(store: Path, agent, cwd: Path, src: Path):
-    if not src.is_file():
-        return None
+    if not src.is_file(): return None
     bd = store / "backups" / _bkp_key(agent, cwd)
     bd.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
     dst, seq = bd / f"{ts}_{src.name}", 1
-    while dst.exists():
-        dst, seq = bd / f"{ts}_{seq}_{src.name}", seq + 1
+    while dst.exists(): dst, seq = bd / f"{ts}_{seq}_{src.name}", seq + 1
     shutil.copy2(src, dst)
     return dst
 
@@ -192,11 +190,9 @@ def _store(d: Path, write_data=None):
         d.mkdir(parents=True, exist_ok=True)
         fp.write_text(json.dumps(write_data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return fp
-    if not fp.is_file():
-        return {"version": 1, "registry": {}, "profiles": {"lean": []}}
+    if not fp.is_file(): return {"version": 1, "registry": {}, "profiles": {"lean": []}}
     data, err = _read_json(fp)
-    if err or data is None:
-        raise ValueError(f"Corrupted store {fp}: {err}")
+    if err or data is None: raise ValueError(f"Corrupted store {fp}: {err}")
     data.setdefault("registry", {})
     data.setdefault("profiles", {"lean": []})
     return data
@@ -241,12 +237,11 @@ def cmd_scan(a) -> int:
     if not res:
         print("No AI agent MCP configs detected. Pass --all to see paths.")
         return 0
-    print(f"Detected {len(res)} AI agent MCP config(s):\n")
+    print(f"Detected {len(res)} config(s):\n")
     for n, info in res.items():
         st = f"ERROR: {info['error']}" if info["error"] else (f"{info['server_count']} server(s) (~{info['est_preload_tokens']:,} tok)" if info["exists"] else "not found")
         print(f"  [{n:14s}] {st}\n                   {info['path']}")
-        for sn, si in info["servers"].items():
-            print(f"                     - {sn} ({si['transport']})")
+        for sn, si in info["servers"].items(): print(f"                     - {sn} ({si['transport']})")
     return 0
 
 
@@ -255,8 +250,7 @@ def cmd_init(a) -> int:
     for info in _scan(a.home, a.cwd, a._hs).values():
         if info["exists"] and not info["error"] and info["writable"]:
             for sn, cfg in info["_raw"].items():
-                if sn not in st["registry"] or a.overwrite:
-                    st["registry"][sn], imp = cfg, imp + 1
+                if sn not in st["registry"] or a.overwrite: st["registry"][sn], imp = cfg, imp + 1
     st["profiles"].setdefault("lean", [])
     st["profiles"]["full"] = sorted(st["registry"])
     fp = _store(a.store, st)
@@ -279,7 +273,7 @@ def cmd_profile(a) -> int:
             return 1
         st["profiles"][a.name] = sorted(dict.fromkeys(items))
         _store(a.store, st)
-        print(f"Saved profile '{a.name}' ({len(st['profiles'][a.name])} server(s)).")
+        print(f"Saved profile '{a.name}' ({len(st['profiles'][a.name])}).")
         return 0
     if a.name not in st["profiles"]:
         sys.stderr.write(f"ERROR: Profile '{a.name}' not found.\n")
@@ -304,11 +298,9 @@ def cmd_use(a) -> int:
     chs, had_err = [], False
     for name, info in sc.items():
         if not info["writable"]:
-            if ag and name in ag:
-                chs.append({"agent": name, "status": "skipped_readonly_toml", "path": info["path"]})
+            if ag and name in ag: chs.append({"agent": name, "status": "skipped_readonly_toml", "path": info["path"]})
             continue
-        if not info["exists"] and not a.create_missing:
-            continue
+        if not info["exists"] and not a.create_missing: continue
         if info["error"]:
             had_err = True
             chs.append({"agent": name, "status": "error", "error": info["error"], "path": info["path"]})
@@ -320,8 +312,7 @@ def cmd_use(a) -> int:
         common = sorted(oset & nset)
         upd, unc = [s for s in common if om.get(s) != want.get(s)], [s for s in common if om.get(s) == want.get(s)]
         ch = {"agent": name, "path": str(path), "added": sorted(nset - oset), "removed": sorted(oset - nset), "updated": upd, "unchanged": unc, "kept": unc, "dry_run": a.dry_run}
-        if a.dry_run:
-            ch["status"] = "dry_run"
+        if a.dry_run: ch["status"] = "dry_run"
         else:
             bkp = _backup(a.store, name, a.cwd, path)
             doc[key] = want
@@ -338,13 +329,10 @@ def cmd_use(a) -> int:
     print(f"[{'DRY RUN' if a.dry_run else 'APPLIED'}] Profile '{a.profile}' ({len(want)}):\n")
     for ch in chs:
         print(f"  {ch['agent']:14s} -> {ch['status']} ({ch['path']})")
-        if ch.get("error"):
-            print(f"    ! error: {ch['error']}")
+        if ch.get("error"): print(f"    ! error: {ch['error']}")
         for sym, lbl in (("+", "added"), ("~", "updated"), ("-", "removed"), ("=", "unchanged")):
-            if ch.get(lbl):
-                print(f"    {sym} {lbl}: {', '.join(ch[lbl])}")
-        if ch.get("backup"):
-            print(f"    backup: {ch['backup']}")
+            if ch.get(lbl): print(f"    {sym} {lbl}: {', '.join(ch[lbl])}")
+        if ch.get("backup"): print(f"    backup: {ch['backup']}")
     return 1 if had_err else 0
 
 
@@ -369,44 +357,33 @@ def cmd_doctor(a) -> int:
     fs, seen = [], {}
     add = lambda sev, ag, msg: fs.append({"severity": sev, "agent": ag, "issue": msg})
     for ag, info in _scan(a.home, a.cwd, a._hs, _pa(a.agent)).items():
-        if not info["exists"]:
-            continue
+        if not info["exists"]: continue
         if info["error"]:
             add("ERROR", ag, info["error"])
             continue
-        if info["server_count"] > _BLOAT:
-            add("WARN", ag, f"{info['server_count']} active MCP servers (~{info['est_preload_tokens']:,} tok).")
+        if info["server_count"] > _BLOAT: add("WARN", ag, f"{info['server_count']} active MCP servers (~{info['est_preload_tokens']:,} tok).")
         for sn, cfg in info["_raw"].items():
             if not isinstance(cfg, dict):
                 add("ERROR", ag, f"Server '{sn}' config is not an object.")
                 continue
             cmd, url = cfg.get("command"), cfg.get("url") or cfg.get("serverUrl")
-            if cmd and not (Path(str(cmd)).is_file() or shutil.which(str(cmd))):
-                add("ERROR", ag, f"Server '{sn}' command not found: {cmd}")
+            if cmd and not (Path(str(cmd)).is_file() or shutil.which(str(cmd))): add("ERROR", ag, f"Server '{sn}' command not found: {cmd}")
             if url:
                 u, us = str(url), _redact_s(str(url))
                 up = u.split("#", 1)[0].split("?", 1)[0].rstrip("/").lower()
-                if not re.match(r"^https?://", u, re.I):
-                    add("ERROR", ag, f"Server '{sn}' invalid URL: {us}")
-                elif up.endswith("/sse"):
-                    add("WARN", ag, f"Server '{sn}' legacy /sse URL ({us}); prefer Streamable HTTP.")
-            if not cmd and not url:
-                add("ERROR", ag, f"Server '{sn}' has neither 'command' nor 'url'.")
+                if not re.match(r"^https?://", u, re.I): add("ERROR", ag, f"Server '{sn}' invalid URL: {us}")
+                elif up.endswith("/sse"): add("WARN", ag, f"Server '{sn}' legacy /sse URL ({us}); prefer Streamable HTTP.")
+            if not cmd and not url: add("ERROR", ag, f"Server '{sn}' has neither 'command' nor 'url'.")
             sh = []
             rc = _redact_walk(cfg, sh)
-            for sp in sh:
-                add("WARN", ag, f"Server '{sn}' plaintext secret at '{sp}'.")
+            for sp in sh: add("WARN", ag, f"Server '{sn}' plaintext secret at '{sp}'.")
             seen.setdefault(sn, {})[ag] = json.dumps(rc, sort_keys=True)
     for sn, pa in seen.items():
-        if len(set(pa.values())) > 1:
-            add("INFO", ",".join(sorted(pa)), f"Server '{sn}' differs across agents.")
+        if len(set(pa.values())) > 1: add("INFO", ",".join(sorted(pa)), f"Server '{sn}' differs across agents.")
     err = any(f["severity"] == "ERROR" for f in fs)
-    if a.json:
-        print(json.dumps({"findings": fs, "count": len(fs)}, indent=2))
-    elif not fs:
-        print("Doctor check passed: 0 issues found.")
-    else:
-        print(f"Doctor found {len(fs)} finding(s):\n" + "\n".join(f"  [{f['severity']:5s}] ({f['agent']}) {f['issue']}" for f in fs))
+    if a.json: print(json.dumps({"findings": fs, "count": len(fs)}, indent=2))
+    elif not fs: print("Doctor check passed: 0 issues found.")
+    else: print(f"Doctor found {len(fs)} finding(s):\n" + "\n".join(f"  [{f['severity']:5s}] ({f['agent']}) {f['issue']}" for f in fs))
     return 1 if err else 0
 
 

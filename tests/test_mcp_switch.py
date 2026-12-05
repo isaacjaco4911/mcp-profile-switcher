@@ -60,21 +60,25 @@ class TestMcpProfileSwitcher(unittest.TestCase):
         cursor.write_text(json.dumps({
             "mcpServers": {
                 "github": {"command": sys.executable, "args": ["-c", "print('cursor-only')"]},
-                "playwright": {"command": sys.executable, "args": ["-V"]},
+                "playwright": {"command": sys.executable, "args": ["-V", "[ready]", "[single-bracket]", "single-arg", "C:\\"]},
             }
         }), encoding="utf-8")
 
-        # Codex TOML config with inline comments + args + env matching Claude's github
+        # Codex TOML config with inline comments + multiline args containing ']', single quotes & escaped backslash
         codex = self.fake_home / ".codex" / "config.toml"
         codex.parent.mkdir(parents=True)
         exe_esc = sys.executable.replace("\\", "\\\\")
         codex.write_text(
             '[mcp_servers.agensi] # inline comment on header\n'
             'url = "https://mcp.agensi.io/mcp/auth"\n\n'
-            '[mcp_servers.playwright] # matches cursor exactly with multiline args\n'
+            '[mcp_servers.playwright] # matches cursor exactly with brackets, single quotes & escapes\n'
             f'command = "{exe_esc}"\n'
             'args = [\n'
             '  "-V", # trailing comma & comment\n'
+            '  "[ready]",\n'
+            "  '[single-bracket]',\n"
+            "  'single-arg',\n"
+            '  "C:\\\\",\n'
             ']\n',
             encoding="utf-8",
         )
