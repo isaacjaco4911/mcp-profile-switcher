@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcp-profile-switcher"
+version = "0.1.0"
+description = "Switch, sync, backup, and audit MCP server profiles across Claude Code, Cursor, Codex, Antigravity, Windsurf, and Gemini CLI with one command."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Isaac Chavez" }]
+requires-python = ">=3.9"
+keywords = ["mcp", "claude-code", "cursor", "codex", "antigravity", "ai-agents", "cli", "skills"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Build Tools",
+]
+dependencies = []
+
+[project.scripts]
+mcp-switch = "mcp_profile_switcher.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/isaacjaco4911/mcp-profile-switcher"
+Issues = "https://github.com/isaacjaco4911/mcp-profile-switcher/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]

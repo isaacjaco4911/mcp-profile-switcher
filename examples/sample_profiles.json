@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "registry": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "./workspace"]
+    },
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "<REDACTED>"
+      }
+    },
+    "postgres": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-postgres"],
+      "env": {
+        "DATABASE_URL": "<REDACTED>"
+      }
+    },
+    "playwright": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest"]
+    },
+    "remote-docs": {
+      "url": "https://mcp.example.com/mcp"
+    }
+  },
+  "profiles": {
+    "lean": [],
+    "coding": ["filesystem", "github", "postgres"],
+    "web": ["playwright", "remote-docs"],
+    "full": ["filesystem", "github", "playwright", "postgres", "remote-docs"]
+  }
+}
