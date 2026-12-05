@@ -42,12 +42,12 @@ mcp-switch doctor
 # 3. Importar servidores actuales a ~/.mcp-switch/store.json
 mcp-switch init
 
-# 4. Crear perfiles enfocados
+# 4. Crear perfiles enfocados (usa los nombres de servidores importados por `init`)
 mcp-switch profile create coding --servers github,postgres
 mcp-switch profile list
 
-# 5. Previsualizar y aplicar (crea respaldo automático)
-mcp-switch use lean --dry-run
+# 5. Previsualizar y aplicar exactamente el mismo perfil y agentes (crea respaldo automático)
+mcp-switch use coding --dry-run
 mcp-switch use coding
 
 # 6. Deshacer al instante si algo falla
@@ -56,6 +56,11 @@ mcp-switch rollback
 # 7. Exportar plantilla sin secretos para compartir en equipo
 mcp-switch export --redact --output team_profiles.json
 ```
+
+> **Pruebas aisladas en PowerShell:** Las opciones globales (`--home`, `--cwd`, `--store`, `--json`) van **antes** del subcomando. Pasa tanto `--home` como `--cwd` para que `.mcp.json` no apunte a tu carpeta actual:
+> ```powershell
+> mcp-switch --home "$env:TEMP\mcp_test_home" --cwd "$env:TEMP\mcp_test_proj" scan
+> ```
 
 ---
 

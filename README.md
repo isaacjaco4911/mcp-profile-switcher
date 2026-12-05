@@ -68,14 +68,15 @@ mcp-switch doctor
 # 3. Import all existing MCP servers into ~/.mcp-switch/store.json
 mcp-switch init
 
-# 4. Create focused profiles
+# 4. Create focused profiles (using server names imported by `init`)
 mcp-switch profile create coding --servers github,postgres
 mcp-switch profile create web --servers playwright,chrome-devtools
 mcp-switch profile list
 
-# 5. Preview changes safely with --dry-run, then apply across all agents (auto-backups first)
-mcp-switch use lean --dry-run
+# 5. Preview changes safely with --dry-run, then apply the exact same profile & agent scope
+mcp-switch use coding --dry-run
 mcp-switch use coding
+mcp-switch use web --agent cursor,antigravity --dry-run
 mcp-switch use web --agent cursor,antigravity
 
 # 6. Instant rollback to the latest backup
@@ -84,6 +85,11 @@ mcp-switch rollback
 # 7. Export a secret-redacted template to share with your team
 mcp-switch export --redact --output team_profiles.json
 ```
+
+> **Isolated dry testing (PowerShell / Bash):** Global flags (`--home`, `--cwd`, `--store`, `--json`) go **before** the subcommand. Pass **both** `--home` and `--cwd` so `.mcp.json` does not point at your current project:
+> ```powershell
+> mcp-switch --home "$env:TEMP\mcp_test_home" --cwd "$env:TEMP\mcp_test_proj" scan
+> ```
 
 ---
 

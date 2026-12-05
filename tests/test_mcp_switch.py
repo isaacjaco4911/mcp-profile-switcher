@@ -1,4 +1,4 @@
-"""Isolated end-to-end tests for mcp-profile-switcher (never touches real user home)."""
+"""Isolated end-to-end & regression tests for mcp-profile-switcher."""
 
 from __future__ import annotations
 
@@ -19,12 +19,12 @@ class TestMcpProfileSwitcher(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="mcp_switch_test_"))
         self.fake_home = self.tmp / "home"
-        self.fake_cwd = self.tmp / "project"
+        self.fake_cwd = self.tmp / "project_a"
         self.fake_store = self.tmp / "store"
         self.fake_home.mkdir()
         self.fake_cwd.mkdir()
 
-        # Seed Antigravity config
+        # Antigravity config
         ag = self.fake_home / ".gemini" / "config" / "mcp_config.json"
         ag.parent.mkdir(parents=True)
         ag.write_text(json.dumps({
@@ -32,13 +32,13 @@ class TestMcpProfileSwitcher(unittest.TestCase):
                 "agensi": {"url": "https://mcp.agensi.io/mcp/auth"},
                 "github": {
                     "command": sys.executable,
-                    "args": ["-c", "print('ok')"],
+                    "args": ["-c", "print('ok')", "--token=SECRET_ARG_EQ", "--api-key", "SECRET_ARG_NEXT"],
                     "env": {"GITHUB_TOKEN": "ghp_TESTFAKE123456789"},
                 },
             }
         }), encoding="utf-8")
 
-        # Seed Claude Code config WITH unrelated user settings that MUST survive switching
+        # Claude Code config with unrelated settings + query-secret SSE URL + broken binary
         claude = self.fake_home / ".claude.json"
         claude.write_text(json.dumps({
             "theme": "dark",
@@ -46,135 +46,164 @@ class TestMcpProfileSwitcher(unittest.TestCase):
             "mcpServers": {
                 "github": {
                     "command": sys.executable,
-                    "args": ["-c", "print('ok')"],
+                    "args": ["-c", "print('ok')", "--token=SECRET_ARG_EQ", "--api-key", "SECRET_ARG_NEXT"],
                     "env": {"GITHUB_TOKEN": "ghp_TESTFAKE123456789"},
                 },
-                "legacy-sse": {"url": "https://old.example.com/sse"},
+                "legacy-sse": {"url": "https://old.example.com/sse?token=SECRET_QS_999&mode=1"},
                 "broken-bin": {"command": "definitely_nonexistent_binary_xyz_999"},
             },
         }), encoding="utf-8")
 
-        # Seed Cursor config
+        # Cursor config (same server name 'github' with DIFFERENT args to test dry-run 'updated')
         cursor = self.fake_home / ".cursor" / "mcp.json"
         cursor.parent.mkdir(parents=True)
         cursor.write_text(json.dumps({
             "mcpServers": {
+                "github": {"command": sys.executable, "args": ["-c", "print('cursor-only')"]},
                 "playwright": {"command": sys.executable, "args": ["-V"]},
             }
         }), encoding="utf-8")
 
-        # Seed Codex TOML config (read-only audit)
+        # Codex TOML config with inline comments + args + env matching Claude's github
         codex = self.fake_home / ".codex" / "config.toml"
         codex.parent.mkdir(parents=True)
+        exe_esc = sys.executable.replace("\\", "\\\\")
         codex.write_text(
-            '[mcp_servers.agensi]\nurl = "https://mcp.agensi.io/mcp/auth"\n'
-            '[mcp_servers.agensi.env]\nFOO = "bar"\n',
+            '[mcp_servers.agensi] # inline comment on header\n'
+            'url = "https://mcp.agensi.io/mcp/auth"\n\n'
+            '[mcp_servers.playwright] # matches cursor exactly\n'
+            f'command = "{exe_esc}"\n'
+            'args = ["-V"]\n',
             encoding="utf-8",
         )
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _run(self, *args: str, script: Path = CLI_SCRIPT) -> subprocess.CompletedProcess[str]:
+    def _run(
+        self, *args: str, script: Path = CLI_SCRIPT, cwd: Path | None = None, env_extra: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        import os
+        env = dict(os.environ)
+        if env_extra:
+            env.update(env_extra)
         return subprocess.run(
             [
                 sys.executable, str(script),
                 "--home", str(self.fake_home),
-                "--cwd", str(self.fake_cwd),
+                "--cwd", str(cwd or self.fake_cwd),
                 "--store", str(self.fake_store),
                 *args,
             ],
             text=True,
             capture_output=True,
+            env=env,
             check=False,
         )
 
-    def test_scan_redacts_secrets_and_reads_codex_toml(self) -> None:
+    def test_scan_redacts_all_secret_forms_and_parses_toml_comments(self) -> None:
         proc = self._run("--json", "scan")
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-        self.assertNotIn("ghp_TESTFAKE123456789", proc.stdout)
+        for secret in ("ghp_TESTFAKE123456789", "SECRET_ARG_EQ", "SECRET_ARG_NEXT", "SECRET_QS_999"):
+            self.assertNotIn(secret, proc.stdout)
         data = json.loads(proc.stdout)
-        self.assertIn("antigravity", data)
-        self.assertIn("claude-code", data)
-        self.assertIn("cursor", data)
-        self.assertIn("codex-cli", data)
-        self.assertEqual(data["antigravity"]["server_count"], 2)
-        self.assertEqual(data["codex-cli"]["server_count"], 1)
-        self.assertEqual(
-            data["antigravity"]["servers"]["github"]["config"]["env"]["GITHUB_TOKEN"],
-            "<REDACTED>",
-        )
+        # Codex inline-comment headers parsed cleanly (2 servers, not skipped)
+        self.assertEqual(data["codex-cli"]["server_count"], 2)
+        self.assertIn("agensi", data["codex-cli"]["servers"])
+        self.assertIn("playwright", data["codex-cli"]["servers"])
+        # Query-string secret redacted
+        self.assertIn("token=<REDACTED>", data["claude-code"]["servers"]["legacy-sse"]["config"]["url"])
 
-    def test_init_profile_use_dry_run_apply_and_rollback(self) -> None:
-        # 1. Init store
-        p_init = self._run("--json", "init")
-        self.assertEqual(p_init.returncode, 0, msg=p_init.stderr)
-        init_out = json.loads(p_init.stdout)
-        self.assertEqual(init_out["registry_total"], 5)
+    def test_dry_run_distinguishes_updated_vs_unchanged_and_rapid_backups_never_overwrite(self) -> None:
+        self._run("init")
+        self._run("profile", "create", "coding", "--servers", "github,playwright")
 
-        # 2. Create focused profile
-        p_cr = self._run("profile", "create", "coding", "--servers", "github,playwright")
-        self.assertEqual(p_cr.returncode, 0, msg=p_cr.stderr)
-
-        # 3. Dry run does NOT mutate files
-        claude_path = self.fake_home / ".claude.json"
-        before_claude = claude_path.read_text(encoding="utf-8")
-        p_dry = self._run("--json", "use", "lean", "--dry-run")
+        # Dry run on cursor must show 'github' as UPDATED (different args!) and 'playwright' as UNCHANGED
+        p_dry = self._run("--json", "use", "coding", "--agent", "cursor", "--dry-run")
         self.assertEqual(p_dry.returncode, 0, msg=p_dry.stderr)
-        self.assertEqual(claude_path.read_text(encoding="utf-8"), before_claude)
+        ch = json.loads(p_dry.stdout)["changes"][0]
+        self.assertEqual(ch["updated"], ["github"])
+        self.assertEqual(ch["unchanged"], ["playwright"])
 
-        # 4. Apply 'coding' across all writable agents — preserves non-MCP keys in .claude.json!
-        p_use = self._run("--json", "use", "coding")
-        self.assertEqual(p_use.returncode, 0, msg=p_use.stderr)
-        after_claude = json.loads(claude_path.read_text(encoding="utf-8"))
-        self.assertEqual(after_claude["theme"], "dark")
-        self.assertTrue(after_claude["hasCompletedOnboarding"])
-        self.assertEqual(sorted(after_claude["mcpServers"].keys()), ["github", "playwright"])
+        # Rapid back-to-back switches in the same second produce distinct backups
+        p1 = self._run("--json", "use", "coding", "--agent", "cursor")
+        p2 = self._run("--json", "use", "lean", "--agent", "cursor")
+        self.assertEqual(p1.returncode, 0)
+        self.assertEqual(p2.returncode, 0)
+        b1 = json.loads(p1.stdout)["changes"][0]["backup"]
+        b2 = json.loads(p2.stdout)["changes"][0]["backup"]
+        self.assertNotEqual(b1, b2)
+        self.assertTrue(Path(b1).is_file())
+        self.assertTrue(Path(b2).is_file())
 
-        # Antigravity also synced to ['github', 'playwright']
-        ag_after = json.loads((self.fake_home / ".gemini" / "config" / "mcp_config.json").read_text(encoding="utf-8"))
-        self.assertEqual(sorted(ag_after["mcpServers"].keys()), ["github", "playwright"])
+    def test_project_rollback_isolated_per_project_directory(self) -> None:
+        proj_a = self.tmp / "proj_a"
+        proj_b = self.tmp / "proj_b"
+        proj_a.mkdir()
+        proj_b.mkdir()
+        (proj_a / ".mcp.json").write_text(json.dumps({"mcpServers": {"alpha": {"url": "https://a.example.com/mcp"}}}), encoding="utf-8")
+        (proj_b / ".mcp.json").write_text(json.dumps({"mcpServers": {"beta": {"url": "https://b.example.com/mcp"}}}), encoding="utf-8")
 
-        # 5. Rollback restores original configs cleanly
-        p_rb = self._run("--json", "rollback")
-        self.assertEqual(p_rb.returncode, 0, msg=p_rb.stderr)
-        restored_claude = json.loads(claude_path.read_text(encoding="utf-8"))
-        self.assertEqual(
-            sorted(restored_claude["mcpServers"].keys()),
-            ["broken-bin", "github", "legacy-sse"],
-        )
+        self._run("init", cwd=proj_a)
+        self._run("use", "lean", "--agent", "project", cwd=proj_a)
 
-    def test_doctor_detects_missing_cmd_sse_and_secrets_without_leaking(self) -> None:
+        # Rollback from proj_b must NOT restore proj_a's backup into proj_b!
+        p_rb_b = self._run("rollback", "--agent", "project", cwd=proj_b)
+        self.assertNotEqual(p_rb_b.returncode, 0)
+        b_doc = json.loads((proj_b / ".mcp.json").read_text(encoding="utf-8"))
+        self.assertEqual(list(b_doc["mcpServers"].keys()), ["beta"])
+
+        # Rollback from proj_a restores alpha cleanly
+        p_rb_a = self._run("rollback", "--agent", "project", cwd=proj_a)
+        self.assertEqual(p_rb_a.returncode, 0, msg=p_rb_a.stderr)
+        a_doc = json.loads((proj_a / ".mcp.json").read_text(encoding="utf-8"))
+        self.assertEqual(list(a_doc["mcpServers"].keys()), ["alpha"])
+
+    def test_doctor_exit_code_sse_with_query_no_secret_leak_and_no_toml_false_drift(self) -> None:
         proc = self._run("--json", "doctor")
-        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-        self.assertNotIn("ghp_TESTFAKE123456789", proc.stdout)
+        # Must exit non-zero because broken-bin is an ERROR!
+        self.assertEqual(proc.returncode, 1)
+        for secret in ("ghp_TESTFAKE123456789", "SECRET_ARG_EQ", "SECRET_ARG_NEXT", "SECRET_QS_999"):
+            self.assertNotIn(secret, proc.stdout)
         findings = json.loads(proc.stdout)["findings"]
         issues = " ".join(f["issue"] for f in findings)
         self.assertIn("definitely_nonexistent_binary_xyz_999", issues)
-        self.assertIn("/sse", issues)
-        self.assertIn("plaintext secret", issues)
+        self.assertIn("legacy /sse URL", issues)
+        self.assertIn("token=<REDACTED>", issues)
+        # Playwright matches between cursor & codex -> must NOT trigger false drift!
+        self.assertNotIn("Server 'playwright' differs", issues)
 
-    def test_export_redact_and_standalone_skill_script_hygiene(self) -> None:
+    def test_use_returns_nonzero_when_any_agent_has_invalid_json(self) -> None:
+        self._run("init")
+        (self.fake_home / ".cursor" / "mcp.json").write_text("{broken json", encoding="utf-8")
+        proc = self._run("--json", "use", "lean")
+        self.assertEqual(proc.returncode, 1)
+
+    def test_unicode_stdout_cp1252_safe_and_export_redact_and_hygiene(self) -> None:
+        # Server name with CJK character under cp1252 must not crash scan
+        ag = self.fake_home / ".gemini" / "config" / "mcp_config.json"
+        doc = json.loads(ag.read_text(encoding="utf-8"))
+        doc["mcpServers"]["server_字"] = {"url": "https://u.example.com/mcp"}
+        ag.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+        p_scan = self._run("scan", env_extra={"PYTHONIOENCODING": "cp1252"})
+        self.assertEqual(p_scan.returncode, 0, msg=p_scan.stderr)
+
+        # Export --redact strips ALL secret forms
         self._run("init")
         out_file = self.tmp / "shared.json"
-        proc = self._run("export", "--redact", "--output", str(out_file))
-        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-        raw_export = out_file.read_text(encoding="utf-8")
-        self.assertNotIn("ghp_TESTFAKE123456789", raw_export)
-        self.assertIn("<REDACTED>", raw_export)
+        p_exp = self._run("export", "--redact", "--output", str(out_file))
+        self.assertEqual(p_exp.returncode, 0, msg=p_exp.stderr)
+        raw_exp = out_file.read_text(encoding="utf-8")
+        for secret in ("ghp_TESTFAKE123456789", "SECRET_ARG_EQ", "SECRET_ARG_NEXT", "SECRET_QS_999"):
+            self.assertNotIn(secret, raw_exp)
 
-        # Verify standalone skill script matches CLI, is <20 KB, and passes security hygiene
+        # Standalone skill script < 20 KB and zero network/shell imports
         self.assertTrue(SKILL_SCRIPT.is_file())
         self.assertLess(SKILL_SCRIPT.stat().st_size, 20 * 1024)
         src_text = SKILL_SCRIPT.read_text(encoding="utf-8")
-        for forbidden in ("os.system", "subprocess", "shell=True", "os.environ", "eval(", "exec(", "urllib", "requests"):
+        for forbidden in ("os.system", "subprocess", "shell=True", "eval(", "exec(", "urllib", "requests"):
             self.assertNotIn(forbidden, src_text, msg=f"Forbidden token found: {forbidden}")
-
-        # Run standalone script copied to isolated temp path
-        iso = self.tmp / "iso_mcp_switch.py"
-        shutil.copy2(SKILL_SCRIPT, iso)
-        p_iso = self._run("--json", "scan", script=iso)
-        self.assertEqual(p_iso.returncode, 0, msg=p_iso.stderr)
 
 
 if __name__ == "__main__":

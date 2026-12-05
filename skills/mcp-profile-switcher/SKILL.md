@@ -2,7 +2,7 @@
 name: MCP Profile Switcher
 description: Switch, sync, backup, rollback, and audit MCP server profiles across Claude Code, Claude Desktop, Cursor, Antigravity, Windsurf, Gemini CLI, Codex CLI, and project .mcp.json files with one command.
 summary: Switch MCP server profiles across all your AI coding agents in one command, cut hidden context-token bloat, auto-backup configs, and run safety audits.
-version: 0.1.0
+version: 0.1.1
 tags:
   - mcp
   - ai-agents
@@ -61,19 +61,21 @@ Detects malformed JSON, missing local executables on `PATH`, legacy `/sse` endpo
 ### 3. Initialize Profile Store & Create Focused Profiles
 ```bash
 python <script> init
-python <script> profile create coding --servers github,postgres
-python <script> profile create web --servers playwright,chrome-devtools
+python <script> profile create coding --servers <server1>,<server2>
 python <script> profile list
 ```
-`init` imports all currently configured servers into `~/.mcp-switch/store.json` and automatically creates `full` (all servers) and `lean` (0 servers).
+`init` imports all currently configured servers into `~/.mcp-switch/store.json` and automatically creates `full` (all servers) and `lean` (0 servers). Use server names shown by `scan` / `init` when creating custom profiles.
 
 ### 4. Preview & Switch Profiles Safely
-Always preview first with `--dry-run`, then confirm with the user before applying:
+Always preview with `--dry-run` using the **same profile and `--agent` target**, then confirm with the user before applying:
 ```bash
-python <script> use lean --dry-run
-python <script> use lean
-python <script> use coding --agent cursor,claude-code
+python <script> use coding --dry-run
+python <script> use coding
+python <script> use lean --agent cursor,claude-code --dry-run
+python <script> use lean --agent cursor,claude-code
 ```
+
+> **Isolated testing:** Global flags (`--home`, `--cwd`, `--store`, `--json`) go **before** the subcommand. Always pass both `--home` and `--cwd` when testing in a temp directory so project `.mcp.json` is isolated too.
 
 ### 5. Instant Rollback
 Restore the latest automatic backup for one or all agents at any time:

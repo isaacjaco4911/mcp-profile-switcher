@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcp-profile-switcher"
-version = "0.1.0"
+version = "0.1.1"
 description = "Switch, sync, backup, and audit MCP server profiles across Claude Code, Cursor, Codex, Antigravity, Windsurf, and Gemini CLI with one command."
 readme = "README.md"
 license = { text = "MIT" }
