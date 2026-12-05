@@ -2,7 +2,7 @@
 name: MCP Profile Switcher
 description: Switch, sync, backup, rollback, and audit MCP server profiles across Claude Code, Claude Desktop, Cursor, Antigravity, Windsurf, Gemini CLI, Codex CLI, and project .mcp.json files with one command.
 summary: Switch MCP server profiles across all your AI coding agents in one command, cut hidden context-token bloat, auto-backup configs, and run safety audits.
-version: 0.1.1
+version: 0.1.2
 tags:
   - mcp
   - ai-agents
@@ -64,7 +64,7 @@ python <script> init
 python <script> profile create coding --servers <server1>,<server2>
 python <script> profile list
 ```
-`init` imports all currently configured servers into `~/.mcp-switch/store.json` and automatically creates `full` (all servers) and `lean` (0 servers). Use server names shown by `scan` / `init` when creating custom profiles.
+`init` imports all currently configured servers into `~/.mcp-switch/store.json` and automatically creates `full` (all servers) and `lean` (0 servers). Use server names shown by `scan` or `profile list` when creating custom profiles.
 
 ### 4. Preview & Switch Profiles Safely
 Always preview with `--dry-run` using the **same profile and `--agent` target**, then confirm with the user before applying:

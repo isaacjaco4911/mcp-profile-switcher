@@ -71,9 +71,11 @@ class TestMcpProfileSwitcher(unittest.TestCase):
         codex.write_text(
             '[mcp_servers.agensi] # inline comment on header\n'
             'url = "https://mcp.agensi.io/mcp/auth"\n\n'
-            '[mcp_servers.playwright] # matches cursor exactly\n'
+            '[mcp_servers.playwright] # matches cursor exactly with multiline args\n'
             f'command = "{exe_esc}"\n'
-            'args = ["-V"]\n',
+            'args = [\n'
+            '  "-V", # trailing comma & comment\n'
+            ']\n',
             encoding="utf-8",
         )
 
@@ -188,6 +190,9 @@ class TestMcpProfileSwitcher(unittest.TestCase):
 
         p_scan = self._run("scan", env_extra={"PYTHONIOENCODING": "cp1252"})
         self.assertEqual(p_scan.returncode, 0, msg=p_scan.stderr)
+        p_scan_json = self._run("--json", "scan", env_extra={"PYTHONIOENCODING": "cp1252"})
+        self.assertEqual(p_scan_json.returncode, 0, msg=p_scan_json.stderr)
+        self.assertIn("server_字", json.loads(p_scan_json.stdout)["antigravity"]["servers"])
 
         # Export --redact strips ALL secret forms
         self._run("init")

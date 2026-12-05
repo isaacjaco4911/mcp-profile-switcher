@@ -86,9 +86,14 @@ mcp-switch rollback
 mcp-switch export --redact --output team_profiles.json
 ```
 
-> **Isolated dry testing (PowerShell / Bash):** Global flags (`--home`, `--cwd`, `--store`, `--json`) go **before** the subcommand. Pass **both** `--home` and `--cwd` so `.mcp.json` does not point at your current project:
+> **Isolated dry testing:** Global flags (`--home`, `--cwd`, `--store`, `--json`) go **before** the subcommand. Pass **both** `--home` and `--cwd` so `.mcp.json` does not point at your current project:
 > ```powershell
+> # PowerShell
 > mcp-switch --home "$env:TEMP\mcp_test_home" --cwd "$env:TEMP\mcp_test_proj" scan
+> ```
+> ```bash
+> # Bash / zsh
+> mcp-switch --home "$(mktemp -d)" --cwd "$(mktemp -d)" scan
 > ```
 
 ---
